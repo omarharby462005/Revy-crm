@@ -1,0 +1,27 @@
+# WAHA Sessions
+waha_sessions*/
+**/SingletonCookie
+**/SingletonLock
+**/SingletonSocket
+
+# Python
+venv/
+.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Git
+.git/
+
+# Environment
+.env
+.env.*
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/

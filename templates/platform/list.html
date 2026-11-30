@@ -1,0 +1,41 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Platforms" %}
+{% set nav_page = "platforms" %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Platforms</h1>
+        <a class="button" href="{{ url_for('platforms.create_platform') }}">Add Platform</a>
+    </div>
+
+    <section class="panel">
+        {% if platforms %}
+            <div class="table-frame">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Platform ID</th>
+                            <th scope="col">Platform name</th>
+                            <th scope="col">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for platform in platforms %}
+                            <tr>
+                                <td>{{ platform.id }}</td>
+                                <td><bdi>{{ platform.name }}</bdi></td>
+                                <td>
+                                    <div class="row-actions">
+                                        <a href="{{ url_for('platforms.edit_platform', platform_id=platform.id) }}" aria-label="Edit {{ platform.name }}" class="button secondary">Edit</a>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty">No platforms yet.</p>
+        {% endif %}
+    </section>
+{% endblock %}

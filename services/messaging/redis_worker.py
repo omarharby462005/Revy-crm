@@ -14,9 +14,11 @@ from schemas.incoming_message import IncomingMessage
 from platforms.registry import get_handler
 from services.domain.page_service import PageService
 from services.messaging.message_processor import run_agent
-from services.messaging.webhook_service import _send_reply
 from services.messaging.redis_queue import DUE_ZSET_KEY, get_redis_client
 from notification_center import send_production_alert
+from services.shared.crm_media import (
+    get_queued_crm_attachments,
+)
 
 PRESCRIPTION_SEPARATOR = "\n\n---\n\n"
 
@@ -269,47 +271,15 @@ def _finish_processing(
 # ============================================================================
 
 def build_agent_text(entries: list[dict]) -> str:
-    """Builds the agent's input: user texts and numbered images, in their real arrival order."""
-    lines: list[str] = []
-    image_no = 0
-
+    lines = []
     for entry in entries:
-        image = entry.get("image")
-
-        if image:
-            image_no += 1
-            status = image.get("status")
-
-            if status == "valid":
-                tests = ", ".join(image.get("tests", []))
-                lines.append(f"[Image #{image_no} - OCR Extracted Tests]: {tests}")
-
-            elif status == "pending":
-                lines.append(f"[Image #{image_no} - Prescription detected but unclear]")
-
-            elif status == "offer":
-                lines.append(f"[Image #{image_no} - LAB OFFER / BUNDLE FLYER]")
-                offers = image.get("offers") or []
-                if offers:
-                    for offer in offers:
-                        lines.append(
-                            f"- {offer['name']} | Price on flyer: {offer.get('price') or 'not shown'}"
-                        )
-                else:
-                    lines.append("- (offer name could not be read)")
-
-            else:
-                lines.append(f"[Image #{image_no} - spam or irrelevant]")
-
-        elif entry.get("text"):
-            lines.append(f"[User text]: {entry['text']}")
-
+        if entry.get("image"):
+            continue
+        text = entry.get("text")
+        if isinstance(text, str) and text.strip():
+            lines.append(text.strip())
     return "\n".join(lines)
 
-
-# ============================================================================
-# Process Conversation
-# ============================================================================
 
 def process_conversation(
     r: redis.Redis,
@@ -349,9 +319,16 @@ def process_conversation(
             handler = get_handler(platform_id, page)
 
             combined_text = build_agent_text(entries)
-            logger.info("[DEBUG agent_text]\n%s", combined_text)
+            crm_attachments = get_queued_crm_attachments(entries)
 
-            if not combined_text:
+            logger.info(
+                "[WORKER] Processing | has_text=%s | attachments=%d",
+                bool(combined_text),
+                len(crm_attachments),
+            )
+
+            # Media-only batches must reach the persistence / CRM path too.
+            if not combined_text and not crm_attachments:
                 _require_ownership(r, conversation_key, owner_token, heartbeat_script)
                 _finish_processing(r, conversation_key, owner_token, finish_script)
                 return
@@ -368,28 +345,49 @@ def process_conversation(
                 text=combined_text,
             )
 
-            reply, pdf_bytes, visit_reference = run_agent(
-                incoming,
-                ocr_usage=None,
-                laboratory_id=page.laboratory_id,
+            reply_delivered = False
+
+            def send_customer_reply(text: str) -> bool:
+                nonlocal reply_delivered
+                _require_ownership(r, conversation_key, owner_token, heartbeat_script)
+                response = handler.send(sender_id, text)
+                reply_delivered = bool(response is not None and response.ok)
+                logger.info(
+                    "[WORKER] Customer reply | delivered=%s",
+                    reply_delivered,
+                )
+                return reply_delivered
+
+            # Reuse the handler for this page / WAHA instance.
+            resolve_phone = (
+                getattr(handler, "resolve_phone_number", None)
+                if platform_id == 2 else None
             )
 
-            _require_ownership(r, conversation_key, owner_token, heartbeat_script)
-            _send_reply(handler, sender_id, reply, pdf_bytes, visit_reference)
+            # The processor controls the order: reply first for ordinary chat,
+            # CRM first for bookings. Do not send the response a second time.
+            run_agent(
+                incoming,
+                crm_attachments=crm_attachments,
+                send_reply=send_customer_reply,
+                resolve_phone_number=resolve_phone,
+            )
 
             _require_ownership(r, conversation_key, owner_token, heartbeat_script)
             finished = _finish_processing(r, conversation_key, owner_token, finish_script)
 
             if not finished:
                 logger.warning(
-                    "[WORKER] Response sent but finish rejected | conversation=%s",
+                    "[WORKER] Batch handled but finish rejected | conversation=%s",
                     conversation_key,
                 )
                 return
 
             logger.info(
-                "[WORKER] Processed conversation | worker=%s | conversation=%s | items=%d | has_reply=%s",
-                WORKER_ID, conversation_key, len(entries), bool(reply),
+                "[WORKER] Processed conversation | worker=%s | conversation=%s | "
+                "items=%d | attachments=%d | has_reply=%s",
+                WORKER_ID, conversation_key, len(entries), len(crm_attachments),
+                reply_delivered,
             )
 
         except RuntimeError as exc:

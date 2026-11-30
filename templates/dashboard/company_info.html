@@ -1,0 +1,24 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Company Profile" %}
+{% set nav_page = "company" %}
+{% set form_page = true %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Company Profile</h1>
+        <a class="button secondary" href="{{ url_for('dashboard.index') }}">Back</a>
+    </div>
+
+    <section class="panel">
+        <form class="form-stack" method="post" action="{{ url_for('dashboard.company_info') }}">
+            {% if csrf_token is defined %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% endif %}
+            <p>
+                <label for="description">Company Profile</label>
+                <textarea id="description" name="description" rows="10" cols="65" required>{{ description }}</textarea>
+            </p>
+            <button type="submit">Save</button>
+        </form>
+    </section>
+{% endblock %}

@@ -1,6 +1,7 @@
+from datetime import date as calendar_date
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class BookingReply(BaseModel):
@@ -23,6 +24,14 @@ class BookingReply(BaseModel):
             "customer corrections and leave missing details unspecified."
         ),
     )
+    phone_number: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "A contact number explicitly provided by the customer in the latest "
+            "message, in the format they provided. Null if absent or unclear."
+        ),
+    )
 
 
 class BookingRequest(BaseModel):
@@ -30,11 +39,18 @@ class BookingRequest(BaseModel):
 
     phone_number: str = Field(
         ...,
-        description="The customer's phone number in international format with a leading +.",
+        min_length=1,
+        description="The customer's phone number as provided or agreed to.",
     )
-    start_at: str = Field(
+    date: str = Field(
         ...,
-        description="The customer's proposed start date and time in ISO 8601 format with a UTC offset.",
+        pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        description="The customer's proposed appointment date in Cairo time, formatted YYYY-MM-DD.",
+    )
+    starttime: str = Field(
+        ...,
+        pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+        description="The customer's proposed appointment time in Cairo, in 24-hour HH:MM format.",
     )
     type: Literal["call", "meeting"] = Field(
         ...,
@@ -44,3 +60,8 @@ class BookingRequest(BaseModel):
         default=None,
         description="Optional sales discussion details supplied by the customer.",
     )
+
+    @field_validator("date")
+    @classmethod
+    def validate_calendar_date(cls, value: str) -> str:
+        return calendar_date.fromisoformat(value).isoformat()

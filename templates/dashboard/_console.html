@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page_title }} | Revy</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/revy-console.css') }}">
+</head>
+<body>
+    {% macro nav_link(key, icon, label, href) %}
+        <a class="console-nav-link{% if nav_page == key %} is-current{% endif %}"
+           href="{{ href }}"{% if nav_page == key %} aria-current="page"{% endif %}>
+            <span class="glyph glyph-{{ icon }}" aria-hidden="true"></span>
+            <span>{{ label }}</span>
+        </a>
+    {% endmacro %}
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <div class="console">
+        <aside class="console-sidebar" aria-label="Dashboard sections">
+            <a class="console-brand" href="{{ url_for('dashboard.index') }}" aria-label="Revy Dashboard">
+                <span class="brand-symbol" aria-hidden="true">R</span>
+                <span lang="en" dir="ltr">Revy<span class="brand-period">.</span></span>
+            </a>
+            <nav class="console-nav" aria-label="Main navigation">
+                <div class="console-nav-group">
+                    {{ nav_link('overview', 'grid', 'Overview', url_for('dashboard.index')) }}
+                </div>
+                <div class="console-nav-group">
+                    <p class="console-nav-label">Content</p>
+                    {{ nav_link('company', 'document', 'Company Profile', url_for('dashboard.company_info')) }}
+                    {{ nav_link('solutions', 'stack', 'Services', url_for('dashboard.index', _anchor='solutions')) }}
+                    {{ nav_link('projects', 'case', 'Projects', url_for('dashboard.index', _anchor='references')) }}
+                    {{ nav_link('maintenance', 'tool', 'Maintenance Requests', url_for('dashboard.maintenance')) }}
+                </div>
+                <div class="console-nav-group">
+                    <p class="console-nav-label">Settings</p>
+                    {{ nav_link('platforms', 'nodes', 'Platforms', url_for('platforms.list_platforms')) }}
+                    {{ nav_link('pages', 'window', 'Pages', url_for('pages.list_pages')) }}
+                </div>
+            </nav>
+        </aside>
+
+        <div class="console-content">
+            <header class="console-topbar">
+                <div class="console-width console-trail" aria-label="Current location">
+                    {% if nav_page == 'overview' %}
+                        <span class="trail-dot" aria-hidden="true"></span>
+                        <span>Admin Console</span>
+                    {% else %}
+                        <a href="{{ url_for('dashboard.index') }}">Dashboard</a>
+                        <span class="trail-separator" aria-hidden="true">/</span>
+                        <span>{{ page_title }}</span>
+                    {% endif %}
+                </div>
+            </header>
+            <main class="console-width console-main{% if form_page|default(false) %} form-page{% endif %}" id="main-content" tabindex="-1">
+                {% set messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    <div class="console-notices">
+                        {% for category, message in messages %}
+                            <p role="{{ 'alert' if category == 'error' else 'status' }}" class="notice">{{ message }}</p>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+                {% block content %}{% endblock %}
+            </main>
+        </div>
+    </div>
+</body>
+</html>

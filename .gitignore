@@ -1,2 +1,15 @@
-
 .env
+.env.*
+!.env.example
+
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+instance/
+waha_sessions1/
+
+*.db
+*.sqlite3
+*.log

@@ -1,252 +1,299 @@
 import logging
-import time
+import os
+import re
+from collections.abc import Callable
+from datetime import datetime, timezone
 
+from pydantic import ValidationError
 from graph.graph import get_agent_graph
 from graph.response import AgentResponse
-from notification_center import send_production_alert, send_visit_confirmation_email
+from graph.state import AgentState
+from notification_center import send_production_alert
+from schemas.crm_request import CRMAttachment, ChatExchange, CRMRequest
 from schemas.incoming_message import IncomingMessage
 from services.messaging.client_service import ClientService
-from services.domain.page_service import PageService
-from utils.history_utils import format_chat_history
-from utils.request_profiler import RequestProfiler
-from utils.usage_calculator import calc_total_usage, check_and_alert_high_token_usage
+from services.shared.crm_client import CRMResult, send_crm_request
+from utils.text_utils import detect_language_fallback
 
 logger = logging.getLogger(__name__)
-
+PLATFORM_MAPPING = {1: "Facebook", 2: "whatsapp"}
 FALLBACK_REPLY = "عذرًا، حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى بعد لحظات."
+
+
+def _media_reply(attachments: list[CRMAttachment]) -> str:
+    types = {item.type for item in attachments}
+    if types == {"audio"}:
+        received = "تم استلام رسالتك الصوتية يا فندم."
+    elif types == {"image"}:
+        received = "تم استلام الصورة يا فندم."
+    else:
+        received = "تم استلام المرفقات يا فندم."
+    return f"{received} ممكن تبعت استفسارك في رسالة نصية عشان أقدر أساعدك؟"
+
+
+def _deliver_reply(reply: str, send_reply: Callable[[str], bool] | None) -> str | None:
+    """Return the reply to record, or None if the platform did not confirm it.
+
+    With no callback, retain compatibility with existing direct run_agent callers.
+    Ownership errors from the worker callback must propagate.
+    """
+    if not reply or not reply.strip():
+        return None
+    if send_reply is None:
+        return reply
+    if send_reply(reply):
+        logger.info("[run_agent] Customer reply sent before chat sync (booking may already be synced)")
+        return reply
+    logger.warning("[run_agent] Customer reply delivery not confirmed")
+    return None
+
+
+def _valid_phone_number(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"\+[1-9][0-9]{1,14}", value) is not None
 
 
 def run_agent(
     message: IncomingMessage,
-    ocr_usage: dict | None = None,
-    laboratory_id: int | None = None,
-) -> tuple[str, bytes | None, str | None]:
-    """
-    يشغّل الـ agent graph على رسالة واحدة ويرجّع (الرد، PDF الحجز، رقم المرجع).
-
-    laboratory_id: لو المستدعي عارفه (webhook_service) بيتبعت عشان نوفر استعلام.
-    لو مش متبعت، بنجيبه من الـ page.
-    """
-    t_start = time.perf_counter()
-    t0 = time.perf_counter()
-    client_service = ClientService(
-        platform_id=message.platform_id,
-        page_id=message.page_id,
-        sender_id=message.sender_id,
-    )
-    client = client_service.get_or_create_client()
-    if laboratory_id is None:
-        laboratory_id = _lookup_laboratory_id(message)
-    lookup_duration = time.perf_counter() - t0
-    RequestProfiler.record_stage("client_lookup", lookup_duration)
-    RequestProfiler.record_external("mysql_client_lookup", lookup_duration)
-
-    t0 = time.perf_counter()
-    history_rows = client_service.get_chat_history(limit=8)
-    RequestProfiler.record_stage("chat_history_load", time.perf_counter() - t0)
-
-    _log_incoming(message, client, history_rows)
-    state = _build_state(message, client, laboratory_id, history_rows)
-
-    # 1) تشغيل الـ graph: لو فشل نرجّع رد اعتذار
+    *,
+    crm_attachments: list[CRMAttachment] | None = None,
+    send_reply: Callable[[str], bool] | None = None,
+    resolve_phone_number: Callable[[str], str | None] | None = None,
+) -> str:
+    client_service = ClientService(platform_id=message.platform_id, page_id=message.page_id, sender_id=message.sender_id)
+    state = None
+    whatsapp_phone = None
+    pending_media = []
+    history = []
+    media_only = bool(crm_attachments) and not (message.text or "").strip()
     try:
-        result = get_agent_graph().invoke(state)
-        response_obj = AgentResponse.from_result(result)
-    except Exception as e:
-        logger.exception(
-            "[run_agent] Graph execution failed | sender_id=%s platform=%s",
-            message.sender_id, message.platform_name,
-        )
-        send_production_alert(
-            subject="Agent Graph Execution Failure",
-            body_or_error=e,
-            context={
-                "sender_id": message.sender_id,
-                "platform": message.platform_name,
-                "page_id": message.page_id,
-            },
-        )
-        return FALLBACK_REPLY, None, None
+        client = client_service.get_or_create_client()
+        history = client_service.get_chat_history(limit=8)
+        crm_state = client_service.get_crm_state()
+        pending_media = crm_state.get("pending_media_exchanges") or []
+        state = _build_state(message, client, history, crm_state)
 
-    # 2) من هنا وطالع كل خطوة best-effort: فشلها ميضيّعش الرد على العميل
-    t0 = time.perf_counter()
-    usage = _record_usage(message, result, ocr_usage)
-    _save_exchange(client_service, client, message, result, response_obj)
-    RequestProfiler.record_stage("db_save", time.perf_counter() - t0)
+        # Resolve once when there is no valid stored WhatsApp phone.
+        if message.platform_id == 2:
+            stored_phone = state.get("phone_number")
+            if _valid_phone_number(stored_phone):
+                whatsapp_phone = stored_phone
+            elif resolve_phone_number is not None:
+                try:
+                    resolved = resolve_phone_number(message.sender_id)
+                    if _valid_phone_number(resolved):
+                        whatsapp_phone = resolved
+                        logger.info("[CRM PHONE] WhatsApp phone resolved successfully")
+                    else:
+                        logger.warning("[CRM PHONE] WhatsApp phone unavailable; will retry on next turn")
+                except Exception as exc:
+                    logger.warning("[CRM PHONE] WhatsApp lookup failed | error_type=%s", type(exc).__name__)
+            else:
+                logger.warning("[CRM PHONE] WhatsApp phone resolver not configured")
+            state["phone_number"] = whatsapp_phone
 
-    _send_booking_email(result)
+        if media_only:
+            reply = _media_reply(crm_attachments)
+            result = {**state, "response": reply, "last_bot_message": reply}
+        else:
+            result = {**state, **get_agent_graph().invoke(state)}
+    except Exception as exc:
+        logger.exception("[run_agent] Agent processing failed")
+        send_production_alert(subject="Agent Processing Failure", body_or_error=exc, context={"page_id": message.page_id, "platform": message.platform_name})
+        if state is None:
+            if crm_attachments:
+                raise  # Leave queued data recoverable if the client could not be loaded.
+            _deliver_reply(FALLBACK_REPLY, send_reply)
+            return FALLBACK_REPLY
+        result = {**state, "response": FALLBACK_REPLY, "last_bot_message": FALLBACK_REPLY}
 
-    booking_ref = result.get("booking_reference") or result.get("visit_reference")
-    duration = time.perf_counter() - t_start
-    _log_completed(message, result, response_obj, usage, booking_ref, duration=duration)
+    # Preserve the known WhatsApp number if the graph omits or clears it.
+    # Keep existing behavior for a valid phone explicitly supplied by the graph.
+    if message.platform_id == 2 and not _valid_phone_number(result.get("phone_number")):
+        result["phone_number"] = whatsapp_phone
 
-    return response_obj.response, result.get("booking_pdf"), booking_ref
+    conversation_id = f"{message.platform_id}:{message.page_id}:{message.sender_id}"
+    recorded_at = datetime.now(timezone.utc)
+    booking = result.get("booking_request")
+
+    # A booking is a side effect: never announce success before the CRM result.
+    if booking:
+        crm_synced = _sync_crm(result, recorded_at, crm_attachments, pending_media, history, conversation_id=conversation_id, platform_id=message.platform_id)
+        response = AgentResponse.from_result(result)
+        reply = response.response or ""
+        delivered_reply = _deliver_reply(reply, send_reply)
+    else:
+        # Ordinary conversation: deliver the response before calling the CRM.
+        if media_only:
+            reply = result.get("response") or ""
+        else:
+            response = AgentResponse.from_result(result)
+            reply = response.response or ""
+        delivered_reply = _deliver_reply(reply, send_reply)
+        result["response"] = delivered_reply
+        crm_synced = _sync_crm(result, recorded_at, crm_attachments, pending_media, history, conversation_id=conversation_id, platform_id=message.platform_id)
+
+    if media_only:
+        logger.info("[run_agent] Media-only exchange | attachments=%d | crm_synced=%s", len(crm_attachments), crm_synced)
+    else:
+        logger.info("[run_agent] Completed | intent=%s usage=%s", response.intent, response.usage)
+    _save_exchange(client_service, client, message, result, delivered_reply, recorded_at, crm_attachments, pending_media, crm_synced)
+    return reply
 
 
-# ── Steps ─────────────────────────────────────────────────────────────────────
-
-def _lookup_laboratory_id(message: IncomingMessage) -> int | None:
-    page = PageService.get_page_by_page_and_platform(
-        page_id=message.page_id,
-        platform_id=message.platform_id,
-    )
-    return page.laboratory_id if page else None
-
-
-def _build_state(message: IncomingMessage, client, laboratory_id, history_rows) -> dict:
-    """يبني الـ initial state اللي هيتبعت للـ agent graph."""
+def _build_state(message: IncomingMessage, client, history: list, crm_state: dict) -> AgentState:
+    # The graph sees only textual history, not Base64 or media metadata.
+    text_history = [
+        {k: v for k, v in item.items() if k in {"user", "lead", "bot", "timestamp"}}
+        for item in history
+        if (item.get("lead") or item.get("user") or item.get("bot"))
+    ]
     return {
-        "page_id":           message.page_id,
-        "sender_id":         message.sender_id,
-        "platform_id":       message.platform_id,
-        "platform_name":     message.platform_name or str(message.platform_id),
-        "user_message":      message.text or "",
-        "summary":           client.summary or "",
-        "last_bot_message":  client.last_bot_reply or "",
-        "chat_history":      history_rows or [],
-        "laboratory_id":     laboratory_id,
-
-        "intent":            None,
-        "response":          None,
-        "intent_usage":      None,
-        "retrieval_usage":   None,
-        "lab_info_usage":    None,
-        "booking_usage":     None,
-        "complaint_usage":   None,
-        "direct_usage":      None,
-        "inquiry_usage":     None,
-        "booking_reference": None,
-        "booking_saved":     None,
-        "booking_data":      None,
-        "complaint_saved":   None,
-        "inquiry_saved":     None,
+        "page_id": message.page_id,
+        "sender_id": message.sender_id,
+        "platform_id": message.platform_id,
+        "platform_name": message.platform_name or str(message.platform_id),
+        "user_message": message.text or "",
+        "summary": client.summary or "",
+        "last_bot_message": client.last_bot_reply or "",
+        "chat_history": text_history,
+        "phone_number": crm_state.get("phone_number"),
+        "has_previous_booking": crm_state.get("has_previous_booking", False),
+        "booking_description": crm_state.get("booking_description"),
     }
 
 
-def _record_usage(message: IncomingMessage, result: dict, ocr_usage: dict | None) -> dict | None:
-    """يحسب الاستهلاك للتسجيل ويتحقق من تجاوز حد 40,000 توكن لإرسال تنبيه."""
+def _sync_crm(result: AgentState, recorded_at: datetime, attachments: list[CRMAttachment] | None, pending_media: list[dict], history: list[dict], *, conversation_id: str, platform_id: int) -> bool:
+    phone_number = result.get("phone_number")
+    booking = result.get("booking_request")
+    platform = PLATFORM_MAPPING.get(platform_id)
+    if platform is None:
+        logger.warning("[CRM SYNC] Skipped | reason=unsupported_platform | platform_id=%s", platform_id)
+        if booking:
+            _apply_booking_result(result, booking, {"outcome": "configuration_error"})
+        return False
+    if not phone_number:
+        logger.warning("[CRM SYNC] Skipped | reason=missing_phone_number")
+        if booking:
+            _apply_booking_result(result, booking, {"outcome": "configuration_error"})
+        return False
+    exchanges = []
+    # Pending turns contain inline files; they override reference-only history.
+    # Normalize timestamps to the same string used by ClientService.
+    merged = {item.get("timestamp"): item for item in [*history, *pending_media]}
+    for exchange in merged.values():
+        try:
+            exchanges.append(ChatExchange(
+                lead=exchange.get("lead", exchange.get("user", "")),
+                bot=exchange.get("bot"), timestamp=exchange.get("timestamp"),
+                attachments=exchange.get("attachments") or None,
+            ))
+        except ValidationError:
+            logger.warning("[run_agent] Skipping an invalid stored CRM history entry")
+            if exchange.get("attachments"):
+                # Do not report successful sync and clear pending media if it was invalid.
+                if booking:
+                    _apply_booking_result(result, booking, {"outcome": "configuration_error"})
+                return False
     try:
-        usage = calc_total_usage(result, ocr_usage=ocr_usage)
-        if usage:
-            check_and_alert_high_token_usage(
-                usage,
-                context={
-                    "sender_id": message.sender_id,
-                    "platform": message.platform_name or str(message.platform_id),
-                    "page_id": message.page_id,
-                    "user_message": message.text or "",
-                },
-                threshold=40000,
-            )
-        return usage
-    except Exception as e:
-        logger.exception(
-            "[run_agent] Usage calculation failed | sender_id=%s", message.sender_id
+        exchanges.sort(key=lambda item: item.timestamp)
+        exchanges.append(ChatExchange(
+            lead=result.get("user_message") or "",
+            bot=None if booking else result.get("response") or None,
+            timestamp=recorded_at, attachments=attachments or None,
+        ))
+        request = CRMRequest(
+            conversation_id=conversation_id,
+            platform=platform,
+            phone_number=phone_number, chat_history=exchanges,
+            has_previous_booking=result.get("has_previous_booking", False),
+            booking_description=result.get("booking_description"),
+            type_booking=booking["type"] if booking else None,
+            start_time=booking["starttime"] if booking else None,
+            date=booking["date"] if booking else None,
         )
-        return None
-
-
-def _save_exchange(client_service, client, message, result, response_obj) -> None:
-    """حفظ الرسالة والرد (نقطة الحفظ الوحيدة لكل الـ intents)."""
+    except ValidationError:
+        logger.warning("[run_agent] CRM payload failed validation")
+        if booking:
+            _apply_booking_result(result, booking, {"outcome": "configuration_error"})
+        return False
     try:
+        crm_result = send_crm_request(request, endpoint=os.getenv("REVY_CRM_BOOKING_ENDPOINT", ""), token=os.getenv("REVY_CRM_BOOKING_TOKEN", ""))
+    except Exception:
+        logger.exception("[run_agent] Unexpected CRM request error")
+        crm_result = {"outcome": "unknown"}
+    outcome = crm_result.get("outcome")
+    if outcome in {"accepted", "scheduled"}:
+        logger.info("[CRM SYNC] Success | outcome=%s", outcome)
+    else:
+        logger.warning("[run_agent] CRM request outcome=%s http_status=%s", outcome, crm_result.get("http_status"))
+    if booking:
+        _apply_booking_result(result, booking, crm_result)
+    # Pending booking is not proof that attachments were durably stored.
+    return outcome in {"accepted", "scheduled"}
+
+
+def _apply_booking_result(result: AgentState, booking: dict, crm_result: CRMResult) -> None:
+    outcome = crm_result.get("outcome")
+    booking_id = crm_result.get("id")
+    appointment = f"{booking['type']} at {booking['date']} {booking['starttime']} (Africa/Cairo)"
+    status_note = None
+    result["booking_data"] = booking
+    result["booking_reference"] = None
+    result["booking_saved"] = None
+    if outcome == "scheduled" and type(booking_id) is int and booking_id > 0:
+        reference = str(booking_id)
+        result["booking_saved"] = True
+        result["booking_reference"] = reference
+        result["has_previous_booking"] = True
+        result["booking_description"] = (booking.get("description") or "").strip() or appointment
+        status_note = f"CRM confirmed {appointment}. Booking ID {reference}."
+        arabic = f"تم تأكيد موعدك مع فريق المبيعات. رقم الحجز {reference}."
+        english = f"Your appointment with our sales team is confirmed. Booking ID {reference}."
+    elif outcome in {"rejected", "configuration_error"}:
+        result["booking_saved"] = False
+        arabic = "ماقدرناش نسجّل الموعد حاليًا."
+        english = "We couldn't schedule the appointment."
+    elif crm_result.get("status") == "pending":
+        status_note = f"CRM received the request for {appointment}. Pending confirmation. Avoid resubmitting it."
+        arabic = "الـCRM استلم طلب الموعد، وهو في انتظار التأكيد."
+        english = "We've received your appointment request. It's awaiting confirmation."
+    else:
+        status_note = f"CRM outcome is unknown for {appointment}. Avoid resubmitting the same request."
+        arabic = "مقدرتش أتحقق من حالة الموعد. ممكن طلبك يكون وصل بالفعل."
+        english = "I couldn't verify the appointment status. Your request may already have reached us."
+    reply = detect_language_fallback(result.get("user_message") or "", arabic=arabic, default=english)
+    result["response"] = reply
+    result["last_bot_message"] = reply
+    if status_note:
+        result["summary"] = f"{result.get('summary') or ''}\n{status_note}".strip()
+
+
+def _save_exchange(client_service, client, message, result, reply, recorded_at, attachments, pending_media, crm_synced) -> None:
+    try:
+        user_message = message.text or ""
+        bot_reply = reply
+        attachment_data = [item.model_dump(exclude_none=True) for item in attachments or []]
+        attachment_refs = [item.reference() for item in attachments or []]
+        if crm_synced:
+            pending_media = []
+        elif attachment_data:
+            pending_media = [*pending_media, {
+                "lead": user_message, "bot": bot_reply,
+                "timestamp": recorded_at.isoformat(), "attachments": attachment_data,
+            }]
         client_service.save_chat_exchange(
-            user_message=message.text or "",
-            bot_reply=response_obj.response,
+            user_message=user_message, bot_reply=bot_reply,
             summary=result.get("summary") or client.summary,
+            crm_attachments=attachment_refs, recorded_at=recorded_at,
+            crm_state={
+                "phone_number": result.get("phone_number"),
+                "has_previous_booking": result.get("has_previous_booking", False),
+                "booking_description": result.get("booking_description"),
+                "pending_media_exchanges": pending_media,
+            },
         )
     except Exception:
-        logger.exception(
-            "[run_agent] save_chat_exchange failed | sender_id=%s", message.sender_id
-        )
-
-
-def _send_booking_email(result: dict) -> None:
-    """إيميل تأكيد الحجز (synchronous: بيتبعت قبل ما الرد يرجع)."""
-    booking = result.get("booking_data")
-    if not (result.get("booking_saved") and booking):
-        return
-
-    reference_id = booking.get("reference_id", "")
-    try:
-        send_visit_confirmation_email(
-            reference_id=reference_id,
-            name=booking.get("name", ""),
-            phone=booking.get("phone", ""),
-            address=booking.get("address", ""),
-            details=booking.get("details", ""),
-            date=booking.get("date", ""),
-            time=booking.get("time", ""),
-            comes_from=booking.get("comes_from", ""),
-        )
-        logger.info("[run_agent] Booking confirmation email sent | ref=%s", reference_id)
-    except Exception:
-        logger.exception("[run_agent] Booking email failed | ref=%s", reference_id)
-
-
-# ── Logging ───────────────────────────────────────────────────────────────────
-# INFO: بيانات تشغيل بدون محتوى العميل. DEBUG: التفاصيل الكاملة (محتوى + history).
-
-def _log_incoming(message: IncomingMessage, client, history_rows) -> None:
-    logger.info(
-        "[run_agent] Incoming | sender_id=%s platform=%s page_id=%s text_len=%d history_turns=%d",
-        message.sender_id,
-        message.platform_name or str(message.platform_id),
-        message.page_id,
-        len(message.text or ""),
-        len(history_rows),
-    )
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "[run_agent] Context | text=%s | summary=%s | last_bot_reply=%s | history=\n%s",
-            message.text or "(empty)",
-            client.summary or "(none)",
-            client.last_bot_reply or "(none)",
-            format_chat_history(history_rows) or "(none)",
-        )
-
-
-def _log_completed(
-    message: IncomingMessage,
-    result: dict,
-    response_obj,
-    usage: dict | None,
-    booking_ref: str | None,
-    duration: float = 0.0,
-    ocr_result: dict | None = None,
-) -> None:
-    logger.info(
-        "[run_agent] Completed | sender_id=%s intent=%s reply_len=%d has_booking_pdf=%s "
-        "reference=%s tokens=%s cost_usd=%s",
-        message.sender_id,
-        result.get("intent"),
-        len(response_obj.response or ""),
-        bool(result.get("booking_pdf")),
-        booking_ref or "None",
-        usage["total_tokens"] if usage else "n/a",
-        f"{usage['total_cost_usd']:.6f}" if usage else "n/a",
-    )
-    if usage and logger.isEnabledFor(logging.DEBUG):
-        for node, u in usage["breakdown"].items():
-            logger.debug(
-                "[run_agent] Usage | %-18s in=%d out=%d cost=$%.6f",
-                node, u["input"], u["output"], u["cost_usd"],
-            )
-        logger.debug("[run_agent] Reply | %s", response_obj.response)
-
-    # 📊 Emit clean production summary box & token table
-    try:
-        from utils.trace_logger import trace_logger
-        trace_logger.log_production_summary(
-            sender_id=message.sender_id,
-            platform_name=message.platform_name or str(message.platform_id),
-            page_id=message.page_id,
-            user_message=message.text or "",
-            detected_intent=result.get("intent"),
-            chat_summary=result.get("summary"),
-            bot_response=response_obj.response,
-            usage=usage,
-            ocr_result=ocr_result,
-            duration=duration,
-        )
-    except Exception as exc:
-        logger.exception("[run_agent] Production summary formatting failed: %s", exc)
+        logger.exception("[run_agent] save_chat_exchange failed | sender_id=%s", message.sender_id)
+        # Retry only media-only turns. Do not change existing booking retry behavior.
+        if attachments and not (message.text or "").strip():
+            raise

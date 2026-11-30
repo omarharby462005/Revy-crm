@@ -1,7 +1,8 @@
 import logging
 from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
-from models.models import db, Client
+
+from models.models import ChatHistory, Client, db
 from utils.trace_logger import trace_logger
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ class ClientService:
             platform_id=resolved_platform_id,
             summary="",
             last_bot_reply="",
-            chat_history=[]
+            chat_history=ChatHistory(chat_history=[]),
         )
 
         try:
@@ -105,16 +106,21 @@ class ClientService:
         user_message,
         bot_reply,
         summary=None,
-        max_history=6,
+        max_history=10,
         platform_id=None,
         page_id=None,
         sender_id=None,
+        *,
+        crm_state: dict | None = None,
+        crm_attachments: list[dict] | None = None,
+        recorded_at: datetime | None = None,
     ):
         """
         Append a user/bot exchange to the client's history and update last_bot_reply.
 
         The history is trimmed to the last max_history exchanges, and the summary
         is replaced only when one is given. Creates the client if missing.
+        CRM metadata is carried forward in the JSON history.
         Returns the Client.
         """
         platform_id = (
@@ -125,15 +131,29 @@ class ClientService:
 
         client = self.get_or_create_client(platform_id, page_id, sender_id)
 
-        history = list(client.chat_history or [])
-        history.append({
-            "user": user_message,
-            "bot": bot_reply,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
+        history_row = client.chat_history
+        if history_row is None:
+            history_row = ChatHistory(chat_history=[])
+            client.chat_history = history_row
 
-        client.chat_history = history[-max_history:]
-        client.last_bot_reply = bot_reply
+        history = list(history_row.chat_history or [])
+        exchange = {
+            "lead": user_message,
+            "bot": bot_reply,
+            "timestamp": (recorded_at or datetime.now(timezone.utc)).isoformat(),
+        }
+        if crm_attachments:
+            exchange["attachments"] = crm_attachments
+        if crm_state is None and history:
+            crm_state = history[-1].get("crm_state")
+        if isinstance(crm_state, dict):
+            exchange["crm_state"] = dict(crm_state)
+        history.append(exchange)
+
+        saved_history = history[-max_history:]
+        history_row.chat_history = saved_history
+        if bot_reply is not None:
+            client.last_bot_reply = bot_reply
 
         if summary is not None:
             client.summary = summary
@@ -152,14 +172,22 @@ class ClientService:
             extra={
                 "sender_id": trace_logger.sanitize_phone(sender_id or ""),
                 "has_summary": bool(summary),
-                "history_len": len(client.chat_history or []),
+                "history_len": len(saved_history),
             },
         )
         return client
 
+    def get_crm_state(self) -> dict:
+        """Read the CRM snapshot from the latest exchange."""
+        client = self.client
+        history_row = client.chat_history if client is not None else None
+        history = history_row.chat_history if history_row is not None else None
+        crm_state = history[-1].get("crm_state") if history else None
+        return dict(crm_state) if isinstance(crm_state, dict) else {}
+
     def get_chat_history(
         self,
-        limit=6,
+        limit=10,
         platform_id=None,
         page_id=None,
         sender_id=None
@@ -167,7 +195,8 @@ class ClientService:
         """
         Return the client's last `limit` exchanges in chronological order.
 
-        Each item has 'user', 'bot' and 'timestamp'. Returns [] if the client is not found.
+        Each item has 'lead' (or legacy 'user'), 'bot' and 'timestamp'.
+        Returns [] if the client is not found.
         """
         resolved_platform_id = platform_id if platform_id is not None else self.platform_id
         resolved_page_id = str(page_id) if page_id is not None else self.page_id
@@ -177,7 +206,8 @@ class ClientService:
         if not client:
             return []
 
-        history = list(client.chat_history or [])
+        history_row = client.chat_history
+        history = list(history_row.chat_history or []) if history_row is not None else []
         history = sorted(
             history,
             key=lambda item: item.get("timestamp", "")
@@ -192,7 +222,10 @@ class ClientService:
                 "returned_exchanges": len(recent_history),
             },
         )
-        return recent_history
+        return [
+            {key: value for key, value in exchange.items() if key != "crm_state"}
+            for exchange in recent_history
+        ]
 
     @staticmethod
     def get_total_clients_count() -> int:

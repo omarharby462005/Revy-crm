@@ -1,0 +1,24 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Edit Page Token" %}
+{% set nav_page = "pages" %}
+{% set form_page = true %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Edit Page Token <bdi>{{ page.page_id }}</bdi></h1>
+        <a class="button secondary" href="{{ url_for('pages.list_pages') }}">Back</a>
+    </div>
+
+    <section class="panel">
+        <form class="form-stack" method="post" action="{{ url_for('pages.edit_page', platform_id=page.platform_id, page_id=page.page_id) }}">
+            {% if csrf_token is defined %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% endif %}
+            <p>
+                <label for="token">New access token</label>
+                <input id="token" name="token" type="password" dir="ltr" autocomplete="off" required>
+            </p>
+            <button type="submit">Save</button>
+        </form>
+    </section>
+{% endblock %}

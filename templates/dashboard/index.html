@@ -1,0 +1,158 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Dashboard" %}
+{% set nav_page = "overview" %}
+
+{% macro csrf_field() %}
+    {% if csrf_token is defined %}
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% endif %}
+{% endmacro %}
+
+{% macro metric(icon, tone, label, count, href) %}
+    <a class="metric-card" href="{{ href }}">
+        <span class="metric-icon tone-{{ tone }}" aria-hidden="true"><span class="glyph glyph-{{ icon }}"></span></span>
+        <span class="metric-label">{{ label }}</span>
+        <bdi class="metric-value">{{ count }}</bdi>
+        <span class="metric-arrow" aria-hidden="true">↗</span>
+    </a>
+{% endmacro %}
+
+{% block content %}
+    {% set advertised_count = solutions | selectattr("is_advertised") | list | length %}
+    <section class="console-hero" aria-labelledby="overview-heading">
+        <div class="hero-copy">
+            <h1 id="overview-heading">Dashboard</h1>
+            <div class="hero-actions">
+                <a class="button hero-primary" href="#solutions">Manage Services <span aria-hidden="true">↘</span></a>
+                <a class="button hero-secondary" href="#maintenance">Maintenance Requests</a>
+            </div>
+        </div>
+    </section>
+
+    <section class="metrics" aria-label="Dashboard summary">
+        {{ metric('stack', 'violet', 'Services', solutions | length, '#solutions') }}
+        {{ metric('spark', 'blue', 'Advertised Services', advertised_count, '#advertised-services') }}
+        {{ metric('case', 'teal', 'Previous Projects', references | length, '#references') }}
+        {{ metric('tool', 'amber', 'Maintenance Requests', maintenance_count, '#maintenance') }}
+    </section>
+
+    <div class="catalog-grid">
+        <section class="console-panel" id="solutions" aria-labelledby="solutions-heading">
+            <header class="panel-heading">
+                <div class="panel-title">
+                    <span class="panel-icon tone-violet" aria-hidden="true"><span class="glyph glyph-stack"></span></span>
+                    <h2 id="solutions-heading">Services</h2>
+                </div>
+            </header>
+            <details class="add-details">
+                <summary class="button secondary"><span aria-hidden="true">+</span> Add Service</summary>
+                <form class="form-stack add-form" method="post" action="{{ url_for('dashboard.add_solution') }}">
+                    {{ csrf_field() }}
+                    <p><label for="service_name">Service name</label><input id="service_name" name="service_name" dir="auto" maxlength="150" required></p>
+                    <p><label for="feature">Features</label><textarea id="feature" name="feature" dir="auto" rows="3" required></textarea></p>
+                    <button type="submit">Save Service</button>
+                </form>
+            </details>
+            <div class="advertised-summary" id="advertised-services">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span>Advertised Services</span>
+                <a href="#solutions">Show all services</a>
+            </div>
+            {% if solutions %}
+                <ul class="catalog-list">
+                    {% for solution in solutions %}
+                        <li class="catalog-row" data-advertised="{{ 'true' if solution.is_advertised else 'false' }}">
+                            <h3 id="solution-{{ solution.id }}" dir="auto">{{ solution.service_name }}</h3>
+                            <p class="multiline" dir="auto">{{ solution.feature }}</p>
+                            <div class="catalog-actions">
+                                <form class="ad-form" method="post" action="{{ url_for('dashboard.update_solution_advertising', solution_id=solution.id) }}">
+                                    <input type="hidden" name="dashboard_token" value="{{ delete_token }}">
+                                    {{ csrf_field() }}
+                                    <label class="ad-toggle">
+                                        <input type="checkbox" name="is_advertised" value="1"
+                                               aria-label="Include {{ solution.service_name }} in advertisements"
+                                               aria-describedby="solution-{{ solution.id }}"{% if solution.is_advertised %} checked{% endif %}>
+                                        <span class="ad-switch" aria-hidden="true"></span>
+                                        <span>Advertise</span>
+                                    </label>
+                                    <button class="secondary small" type="submit" aria-label="Save advertising settings for {{ solution.service_name }}">Save</button>
+                                </form>
+                                <form method="post" action="{{ url_for('dashboard.delete_solution', solution_id=solution.id) }}"
+                                      onsubmit="return window.confirm('Delete this service?')">
+                                    <input type="hidden" name="delete_token" value="{{ delete_token }}">
+                                    {{ csrf_field() }}
+                                    <button class="danger small" type="submit" aria-label="Delete {{ solution.service_name }}">Delete</button>
+                                </form>
+                            </div>
+                        </li>
+                    {% endfor %}
+                </ul>
+                {% if not advertised_count %}
+                    <p class="empty advertised-empty">No advertised services yet.</p>
+                {% endif %}
+            {% else %}
+                <p class="empty">No services yet.</p>
+            {% endif %}
+        </section>
+
+        <section class="console-panel" id="references" aria-labelledby="references-heading">
+            <header class="panel-heading">
+                <div class="panel-title">
+                    <span class="panel-icon tone-teal" aria-hidden="true"><span class="glyph glyph-case"></span></span>
+                    <h2 id="references-heading">Previous Projects</h2>
+                </div>
+            </header>
+            <details class="add-details">
+                <summary class="button secondary"><span aria-hidden="true">+</span> Add Project</summary>
+                <form class="form-stack add-form" method="post" action="{{ url_for('dashboard.add_reference') }}">
+                    {{ csrf_field() }}
+                    <p><label for="project_name">Project name</label><input id="project_name" name="project_name" dir="auto" maxlength="150" required></p>
+                    <p><label for="project_description">Project description</label><textarea id="project_description" name="description" dir="auto" rows="3" required></textarea></p>
+                    <button type="submit">Save Project</button>
+                </form>
+            </details>
+            {% if references %}
+                <ul class="catalog-list">
+                    {% for project in references %}
+                        <li class="catalog-row project-row">
+                            <div class="project-text">
+                                <h3 dir="auto">{{ project.project_name }}</h3>
+                                <p class="multiline" dir="auto">{{ project.description }}</p>
+                            </div>
+                            <form method="post" action="{{ url_for('dashboard.delete_reference', reference_id=project.id) }}"
+                                  onsubmit="return window.confirm('Delete this project?')">
+                                <input type="hidden" name="delete_token" value="{{ delete_token }}">
+                                {{ csrf_field() }}
+                                <button class="danger small" type="submit" aria-label="Delete {{ project.project_name }}">Delete</button>
+                            </form>
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="empty">No projects yet.</p>
+            {% endif %}
+        </section>
+    </div>
+
+    <section class="console-panel maintenance-panel" id="maintenance" aria-labelledby="maintenance-heading">
+        <header class="panel-heading">
+            <div class="panel-title">
+                <span class="panel-icon tone-amber" aria-hidden="true"><span class="glyph glyph-tool"></span></span>
+                <h2 id="maintenance-heading">Maintenance Requests</h2>
+            </div>
+            <a class="button secondary" href="{{ url_for('dashboard.maintenance') }}">Open Maintenance</a>
+        </header>
+        {% include "dashboard/_maintenance_table.html" %}
+    </section>
+
+    <section class="console-panel company-panel" aria-labelledby="company-heading">
+        <header class="panel-heading">
+            <div class="panel-title">
+                <span class="panel-icon tone-blue" aria-hidden="true"><span class="glyph glyph-document"></span></span>
+                <h2 id="company-heading">Company Profile</h2>
+            </div>
+            <a class="button secondary" href="{{ url_for('dashboard.company_info') }}">Edit Profile</a>
+        </header>
+        <p class="company-description multiline" dir="auto">{{ company.description if company else "No company profile yet." }}</p>
+    </section>
+{% endblock %}
