@@ -1,0 +1,13 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Maintenance Requests" %}
+{% set nav_page = "maintenance" %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1 id="maintenance-heading">Maintenance Requests</h1>
+        <a class="button secondary" href="{{ url_for('dashboard.index', _anchor='maintenance') }}">Back to Dashboard</a>
+    </div>
+    <section class="console-panel" id="maintenance" aria-labelledby="maintenance-heading">
+        {% include "dashboard/_maintenance_table.html" %}
+    </section>
+{% endblock %}

@@ -53,7 +53,7 @@ LOG_LEVEL = getattr(logging, LOG_LEVEL_NAME, logging.DEBUG)
 
 # ── Logger Setup & Persistent File Handlers ─────────────────────────────────────
 
-LOGGER_NAME = "elsadara.trace"
+LOGGER_NAME = "revy.trace"
 _logger = logging.getLogger(LOGGER_NAME)
 _logger.setLevel(LOG_LEVEL)
 
@@ -450,15 +450,13 @@ def log_agent_context_snapshot(
         "-----------------",
         last_bot_reply.strip() if last_bot_reply else "last_bot_reply: None",
         "",
-        "🔎 RAG / RETRIEVED CONTEXT",
-        "--------------------------",
-        safe_preview(rag_context, max_len=600) if rag_context else "(No RAG context)",
+        
     ]
 
     if extra_state:
         filtered_extra = {
             k: v for k, v in extra_state.items()
-            if k not in ("user_message", "summary", "last_bot_message", "rag_context")
+            if k not in ("user_message", "summary", "last_bot_message")
             and v is not None
         }
         if filtered_extra:
@@ -545,39 +543,6 @@ def log_db_operation(
 
 
 # ── Qdrant Tracing (Prompt Section 20) ────────────────────────────────────────
-
-def log_qdrant_operation(
-    operation: str,
-    collection: str,
-    query_or_id: Any = None,
-    count: Optional[int] = None,
-    scores: Optional[List[float]] = None,
-    payload_summary: Any = None,
-    duration: Optional[float] = None,
-    error: Optional[Union[Exception, str]] = None,
-):
-    """Log a Qdrant vector database query, retrieve, or upsert operation."""
-    if not _logger.isEnabledFor(logging.DEBUG):
-        return
-
-    lines = [
-        f"🎯 [QDRANT] {operation.upper()} | Collection: {collection}",
-    ]
-    if duration is not None:
-        lines.append(f"   Duration: {duration:.3f}s")
-    if query_or_id is not None:
-        lines.append(f"   Target/Query: {safe_preview(query_or_id, max_len=150)}")
-    if count is not None:
-        lines.append(f"   Points Count: {count}")
-    if scores:
-        scores_str = ", ".join(f"{s:.3f}" for s in scores[:5])
-        lines.append(f"   Scores: [{scores_str}]")
-    if payload_summary is not None:
-        lines.append(f"   Payload: {safe_preview(payload_summary, max_len=200)}")
-    if error:
-        lines.append(f"   ❌ Error: {error}")
-
-    _emit(logging.DEBUG, "\n".join(lines))
 
 
 # ── Service Boundary Tracing (Prompt Section 21) ──────────────────────────────

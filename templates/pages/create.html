@@ -1,0 +1,41 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Add Page" %}
+{% set nav_page = "pages" %}
+{% set form_page = true %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Add Page</h1>
+        <a class="button secondary" href="{{ url_for('pages.list_pages') }}">Back</a>
+    </div>
+
+    <section class="panel">
+        {% if platforms %}
+            <form class="form-stack" method="post" action="{{ url_for('pages.create_page') }}">
+                {% if csrf_token is defined %}
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% endif %}
+                <p>
+                    <label for="platform_id">Platform</label>
+                    <select id="platform_id" name="platform_id" required>
+                        <option value="">Select a platform</option>
+                        {% for platform in platforms %}
+                            <option value="{{ platform.id }}" {% if request.form.get('platform_id') == platform.id|string %}selected{% endif %}>{{ platform.name }}</option>
+                        {% endfor %}
+                    </select>
+                </p>
+                <p>
+                    <label for="page_id">Page ID</label>
+                    <input id="page_id" name="page_id" dir="ltr" maxlength="100" value="{{ request.form.get('page_id', '') }}" required>
+                </p>
+                <p>
+                    <label for="token">Access token</label>
+                    <input id="token" name="token" type="password" dir="ltr" autocomplete="off" required>
+                </p>
+                <button type="submit">Save</button>
+            </form>
+        {% else %}
+            <p class="empty">Add a platform before adding a page.</p>
+        {% endif %}
+    </section>
+{% endblock %}

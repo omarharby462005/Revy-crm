@@ -26,10 +26,17 @@ class AgentState(TypedDict, total=False):
     # Routing
     # =========================
     intent: Optional[IntentType]
+    is_advertising_query: bool
+    list_all_advertised_services: bool
+    advertised_service_ids: list[int]
 
     # =========================
     # Booking
     # =========================
+    phone_number: Optional[str]
+    has_previous_booking: bool
+    booking_description: Optional[str]
+    booking_request: Optional[dict[str, Any]]
     booking_data: Optional[dict[str, Any]]
     booking_reference: Optional[str]
     booking_saved: Optional[bool]

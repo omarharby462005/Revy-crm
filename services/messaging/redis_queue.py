@@ -32,33 +32,47 @@ def enqueue_message(
     platform_name: str,
     text: str,
     received_at: float | None = None,
-    image_result:dict | None = None,
+    crm_attachment: dict | None = None,
 ) -> None:
-    """
-    Enqueues an incoming agent_text payload into the Redis-backed conversation queue.
 
-    DESIGN DECISION: There is intentionally no distributed lock around enqueue.
-    Two near-simultaneous messages landing on different workers is an accepted rare edge case
-    (at most a rare duplicate-billing event), traded off for simplicity.
-    """
-    conversation_key = _conversation_key(platform_id, page_id, sender_id)
+    conversation_key = _conversation_key(
+        platform_id, page_id, sender_id
+    )
+
     queue_key = _queue_key(conversation_key)
 
     item = {
         "text": text,
-        "image": image_result,
-        "received_at": received_at if received_at is not None else time.time(),
+        "received_at": (
+            received_at
+            if received_at is not None
+            else time.time()
+        ),
     }
+
+    if crm_attachment is not None:
+        item["crm_attachment"] = crm_attachment
 
     due_at = time.time() + DEBOUNCE_SECONDS
 
-    # RPUSH + ZADD in one atomic MULTI/EXEC transaction
     pipe = r.pipeline(transaction=True)
-    pipe.rpush(queue_key, json.dumps(item, ensure_ascii=False))
-    pipe.zadd(DUE_ZSET_KEY, {conversation_key: due_at})
+
+    pipe.rpush(
+        queue_key,
+        json.dumps(item, ensure_ascii=False),
+    )
+
+    pipe.zadd(
+        DUE_ZSET_KEY,
+        {conversation_key: due_at},
+    )
+
     pipe.execute()
 
     logger.info(
-        "[REDIS QUEUE] enqueued | conversation=%s | due_in=%.1fs",
-        conversation_key, DEBOUNCE_SECONDS,
+        "[REDIS QUEUE] enqueued | conversation=%s "
+        "| due_in=%.1fs | has_attachment=%s",
+        conversation_key,
+        DEBOUNCE_SECONDS,
+        crm_attachment is not None,
     )

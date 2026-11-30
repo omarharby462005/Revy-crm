@@ -1,0 +1,47 @@
+/* Additive styles for the Revy dashboard; keep revy-dashboard.css unchanged. */
+.revy-overview .overview-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.revy-overview .maintenance-stat-link {
+    color: inherit;
+    text-decoration: none;
+}
+.revy-overview .maintenance-stat-link:hover { text-decoration: underline; }
+.revy-overview .maintenance-panel { margin-block-start: 24px; min-width: 0; scroll-margin-top: 24px; }
+.revy-overview .maintenance-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.revy-overview .maintenance-description { margin: 6px 0 0; font-size: .875rem; opacity: .75; }
+.revy-overview .maintenance-count {
+    border: 1px solid rgba(128, 128, 128, .25);
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: .875rem;
+    white-space: nowrap;
+}
+.revy-overview .maintenance-table-wrapper { overflow-x: auto; max-width: 100%; }
+.revy-overview .maintenance-table { width: 100%; border-collapse: collapse; text-align: start; min-width: 420px; }
+.revy-overview .maintenance-table th,
+.revy-overview .maintenance-table td {
+    padding: 14px 16px;
+    text-align: start;
+    border-bottom: 1px solid rgba(128, 128, 128, .20);
+    vertical-align: middle;
+}
+.revy-overview .maintenance-table th { font-size: .875rem; background: rgba(128, 128, 128, .06); }
+.revy-overview .maintenance-table tbody tr:last-child td { border-bottom: none; }
+.revy-overview .maintenance-project { overflow-wrap: anywhere; }
+.revy-overview .maintenance-phone { white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+    .revy-overview .overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .revy-overview .overview-nav { flex-wrap: wrap; }
+    .revy-overview .maintenance-table th, .revy-overview .maintenance-table td { padding: 12px; }
+}
+@media (max-width: 360px) {
+    .revy-overview .overview-stats { grid-template-columns: 1fr; }
+}

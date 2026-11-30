@@ -1,0 +1,47 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Pages" %}
+{% set nav_page = "pages" %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Pages</h1>
+        <a class="button" href="{{ url_for('pages.create_page') }}">Add Page</a>
+    </div>
+
+    <section class="panel">
+        {% if pages %}
+            <div class="table-frame">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">Page ID</th>
+                            <th scope="col">Platform</th>
+                            <th scope="col">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for page in pages %}
+                            <tr>
+                                <td><bdi>{{ page.page_id }}</bdi></td>
+                                <td>{{ page.platform.name if page.platform else page.platform_id }}</td>
+                                <td>
+                                    <div class="row-actions">
+                                        <a href="{{ url_for('pages.edit_page', platform_id=page.platform_id, page_id=page.page_id) }}" class="button secondary">Edit Token</a>
+                                        <form method="post" action="{{ url_for('pages.delete_page', platform_id=page.platform_id, page_id=page.page_id) }}">
+                                            {% if csrf_token is defined %}
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            {% endif %}
+                                            <button class="danger" type="submit" aria-label="Delete page {{ page.page_id }}">Delete</button>
+                                        </form>
+                                    </div>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty">No pages yet.</p>
+        {% endif %}
+    </section>
+{% endblock %}

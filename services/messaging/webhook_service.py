@@ -1,6 +1,4 @@
 import logging
-import time
-from typing import Optional
 
 from models.models import db
 from platforms.registry import get_handler
@@ -11,11 +9,12 @@ from platforms.waha.parser import parse_waha_message
 from schemas.incoming_message import IncomingMessage
 
 from services.domain.page_service import PageService
-from services.messaging.message_processor import run_agent
 from services.messaging.redis_queue import get_redis_client, enqueue_message
 from notification_center import send_production_alert
-from config import Config
-
+from services.shared.crm_media import (
+    ATTACHMENT_TYPES,
+    upload_message_attachment,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,110 +33,129 @@ def get_platform_id_for_whatsapp() -> int:
 
 # ── Feedback Helper ───────────────────────────────────────────────────────────
 
-def build_post_booking_feedback_message(reference_id: Optional[str]) -> str:
-    """Post-booking feedback message with a link to reference_id, or a generic version without one."""
-    base_url = (Config.FEEDBACK_BASE_URL or "https://elsadara-agent.revyai.tech").rstrip("/")
-    if reference_id:
-        url = f"{base_url}/feedback/{reference_id}"
-        return f"يسعدنا تقييم تجربتك معنا من خلال الرابط التالي:\n{url}"
-    return "يسعدنا تقييم تجربتك معنا ومشاركتنا رأيك لتحسين خدماتنا دائماً."
-
-
-# ── Shared Helpers (used by both immediate replies and debounced agent replies) ──
-
-def _fetch_page_and_check_quota(page_id: str, platform_id: int, log_prefix: str):
-    """
-    Look up the page for (page_id, platform_id) and verify its lab still has AI quota.
-    Returns the page on success, or None (already logged) if the page is missing or quota is exhausted.
-    """
-    page = PageService.get_page_by_page_and_platform(page_id=page_id, platform_id=platform_id)
-    if not page:
-        logger.warning("[%s] Page not found: platform=%s page_id=%s", log_prefix, platform_id, page_id)
-        return None
-
-    allowed, reason = SubscriptionService.can_use_ai(page.laboratory_id)
-    if not allowed:
-        logger.warning(
-            "[%s] Quota exhausted for lab=%s: %s. Dropping message silently.",
-            log_prefix, page.laboratory_id, reason,
-        )
-        return None
-
-    return page
-
-
-def _send_reply(handler, user_id: str, reply: Optional[str], booking_pdf, visit_reference: Optional[str] = None):
-    """Send the reply text, the booking PDF (if any), and the post-booking feedback message (if a PDF was sent)."""
+def _send_reply(handler, user_id: str, reply: str | None) -> None:
     if reply:
         handler.send(user_id, reply)
 
-    if booking_pdf:
-        handler.send_image(recipient_id=user_id, file_bytes=booking_pdf, filename="booking_ticket.png")
-        handler.send(user_id, build_post_booking_feedback_message(visit_reference))
-
-
-# ── Message Dispatcher ────────────────────────────────────────────────────────
 
 def dispatch_incoming_message(
     message: IncomingMessage,
     page_id: str,
     platform_id: int,
-    laboratory_id: int,
     app,
 ):
-    """
-    Handle one incoming message:
-    - immediate mode: reply right away
-    - agent_text mode: queue it so the AI replies once the user stops typing (Redis debounced)
-    """
     with app.app_context():
-        # DESIGN DECISION: There is intentionally no lock wrapping dispatch_incoming_message or enqueue.
-        # Two near-simultaneous messages landing on different workers is an accepted rare edge case
-        # (at most a rare duplicate-billing event), traded off for simplicity.
         try:
-            page = _fetch_page_and_check_quota(page_id, platform_id, "DISPATCH")
-            if not page:
+            page = PageService.get_page_by_page_and_platform(
+                page_id=page_id,
+                platform_id=platform_id,
+            )
+
+            if page is None:
+                logger.warning(
+                    "[DISPATCH] Unknown page | platform=%s page_id=%s",
+                    platform_id,
+                    page_id,
+                )
                 return
 
             handler = get_handler(platform_id, page)
-            result = handler.prepare(message)
-            if not result:
-                return
 
-            if result.mode == "immediate":
-                handler.send_typing(message.sender_id)
-                _send_reply(handler, message.sender_id, result.text, result.extra)
+            # =========================================
+            # Handle CRM attachments
+            # =========================================
 
-            elif result.mode == "agent_text":
-                handler.send_typing(message.sender_id)
+            if message.type in ATTACHMENT_TYPES:
+
+                logger.info(
+                    "[DISPATCH MEDIA] Received | type=%s",
+                    message.type,
+                )
+
+                attachment = upload_message_attachment(
+                    handler,
+                    message,
+                )
+
+                caption = (message.text or "").strip()
+
+                if attachment is None:
+                    logger.error(
+                        "[DISPATCH MEDIA] Upload failed | type=%s",
+                        message.type,
+                    )
+
+                    if not caption:
+                        return
+
                 r = get_redis_client()
+
                 enqueue_message(
                     r,
                     platform_id=platform_id,
                     page_id=page_id,
                     sender_id=message.sender_id,
                     platform_name=handler.platform_name,
-                    text=result.text,
-                    received_at=getattr(message, "received_at", None),
-                    image_result=result.image_result,
+                    text=caption,
+                    received_at=message.received_at,
+                    crm_attachment=(
+                        attachment.model_dump(mode="json")
+                        if attachment is not None
+                        else None
+                    ),
+                )
+
+                return
+
+            # =========================================
+            # Existing text workflow
+            # =========================================
+
+            mode, text = handler.prepare(message)
+
+            if mode == "immediate":
+                handler.send_typing(message.sender_id)
+
+                _send_reply(
+                    handler,
+                    message.sender_id,
+                    text,
+                )
+
+            elif mode == "agent_text":
+
+                handler.send_typing(message.sender_id)
+
+                r = get_redis_client()
+
+                enqueue_message(
+                    r,
+                    platform_id=platform_id,
+                    page_id=page_id,
+                    sender_id=message.sender_id,
+                    platform_name=handler.platform_name,
+                    text=text,
+                    received_at=message.received_at,
                 )
 
         except Exception as e:
-            logger.exception("[DISPATCH] Error handling message from user: %s", e)
+
+            logger.exception(
+                "[DISPATCH] Error handling message"
+            )
+
             send_production_alert(
                 subject="Webhook Message Dispatch Error",
                 body_or_error=e,
                 context={
                     "page_id": page_id,
                     "platform_id": platform_id,
-                    "laboratory_id": laboratory_id,
                     "error": str(e),
                 },
             )
+
         finally:
             db.session.remove()
-
-
 # ── Platform Webhook Processors ───────────────────────────────────────────────
 
 def _process_facebook_entry(entry: dict, fb_platform_id: int, app):
@@ -154,7 +172,6 @@ def _process_facebook_entry(entry: dict, fb_platform_id: int, app):
     # Read plain values once: dispatch_incoming_message calls db.session.remove(),
     # which can detach `page` on some Flask-SQLAlchemy versions.
     page_id_str = page.page_id
-    laboratory_id = page.laboratory_id
     handler = get_handler(fb_platform_id, page)
     platform_name = handler.platform_name
 
@@ -171,7 +188,6 @@ def _process_facebook_entry(entry: dict, fb_platform_id: int, app):
                 message=msg,
                 page_id=page_id_str,
                 platform_id=fb_platform_id,
-                laboratory_id=laboratory_id,
                 app=app,
             )
 
@@ -262,7 +278,6 @@ def process_waha_payload(payload_data: dict, app):
                 return
 
             page_id_str = page.page_id
-            laboratory_id = page.laboratory_id
             handler = get_handler(whatsapp_platform_id, page)
 
             inner_payload = payload_data.get("payload", {})
@@ -281,7 +296,6 @@ def process_waha_payload(payload_data: dict, app):
                     message=msg,
                     page_id=page_id_str,
                     platform_id=whatsapp_platform_id,
-                    laboratory_id=laboratory_id,
                     app=app,
                 )
 

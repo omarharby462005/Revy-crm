@@ -1,0 +1,24 @@
+{% extends "dashboard/_console.html" %}
+{% set page_title = "Edit Platform" %}
+{% set nav_page = "platforms" %}
+{% set form_page = true %}
+
+{% block content %}
+    <div class="page-heading">
+        <h1>Edit Platform</h1>
+        <a class="button secondary" href="{{ url_for('platforms.list_platforms') }}">Back</a>
+    </div>
+
+    <section class="panel">
+        <form class="form-stack" method="post" action="{{ url_for('platforms.edit_platform', platform_id=platform.id) }}">
+            {% if csrf_token is defined %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            {% endif %}
+            <p>
+                <label for="name">Platform name</label>
+                <input id="name" name="name" dir="auto" maxlength="100" value="{{ request.form.get('name', platform.name) }}" required>
+            </p>
+            <button type="submit">Save</button>
+        </form>
+    </section>
+{% endblock %}

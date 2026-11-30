@@ -16,6 +16,7 @@ class AgentResponse:
             "booking": result.get("booking_usage") or {},
             "sales": result.get("sales_usage") or {},
             "direct": result.get("direct_usage") or {},
+            "maintenance": result.get("maintenance_usage") or {},
         }
 
         return AgentResponse(

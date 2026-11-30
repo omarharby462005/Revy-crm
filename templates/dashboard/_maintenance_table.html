@@ -1,0 +1,47 @@
+{% if maintenance_requests %}
+    <div class="table-frame" tabindex="0" role="region" aria-labelledby="maintenance-heading">
+        <table class="maintenance-table">
+            <thead>
+                <tr>
+                    <th scope="col">Request ID</th>
+                    <th scope="col">Project name</th>
+                    <th scope="col">Phone number</th>
+                    <th scope="col">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in maintenance_requests %}
+                    {% set is_done = item.status == 'done' %}
+                    <tr>
+                        <td><bdi class="record-id">#{{ item.id }}</bdi></td>
+                        <td dir="auto">{{ item.project_name }}</td>
+                        <td><bdi dir="ltr">{{ item.phone_number }}</bdi></td>
+                        <td>
+                            <div class="maintenance-status">
+                                <span class="maintenance-badge {{ 'is-done' if is_done else 'is-pending' }}">
+                                    {{ 'Done' if is_done else 'Pending' }}
+                                </span>
+                                {% if not is_done %}
+                                    <form method="post" action="{{ url_for('dashboard.update_maintenance_status', request_id=item.id) }}"
+                                          data-maintenance-request="{{ item.id }}">
+                                        <input type="hidden" name="dashboard_token" value="{{ delete_token }}">
+                                        <input type="hidden" name="status" value="done">
+                                        <input type="hidden" name="view" value="{{ nav_page }}">
+                                        {% if csrf_token is defined %}
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        {% endif %}
+                                        <button class="secondary small" type="submit" aria-label="Mark request {{ item.id }} done">
+                                            Mark Done
+                                        </button>
+                                    </form>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <p class="empty">No maintenance requests yet.</p>
+{% endif %}

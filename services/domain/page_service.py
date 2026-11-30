@@ -78,9 +78,9 @@ class PageService:
             logger.exception("[PageService.get_page] failed")
             return None, "حدث خطأ أثناء جلب الصفحة"
 
-    def create_page(self, laboratory_id, platform_id=None, page_id=None, token=None):
+    def create_page(self, platform_id=None, page_id=None, token=None):
         """
-        Create a page under a laboratory; (platform_id, page_id) must be unique.
+        Create a page for a platform. The (platform_id, page_id) pair must be unique.
 
         Returns (page, message); page is None on failure.
         """
@@ -95,7 +95,6 @@ class PageService:
                 return None, "هذه الصفحة مضافة بالفعل لهذه المنصة"
 
             new_page = Page(
-                laboratory_id=laboratory_id,
                 platform_id=resolved_platform_id,
                 page_id=resolved_page_id,
                 token=token.strip() if token else "",

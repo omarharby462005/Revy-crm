@@ -124,5 +124,24 @@ class Maintenance(db.Model):
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
 
     project_name = db.Column(db.String(150), nullable=False)
-
+    status = db.Column(db.String(7), nullable=False, server_default="pending")
     phone_number = db.Column(db.String(20), nullable=False)    
+class CompanyInfo(db.Model):
+    __tablename__ = "company_info"
+
+    id = db.Column(db.Integer, primary_key=True)
+    description = db.Column(db.Text, nullable=False)
+
+class OurSolution(db.Model):
+    __tablename__ = "our_solutions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    service_name = db.Column(db.String(150), nullable=False)
+    feature = db.Column(db.Text, nullable=False)
+    is_advertised = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+class Reference(db.Model):
+    __tablename__ = "references"
+
+    id = db.Column(db.Integer, primary_key=True)
+    project_name = db.Column(db.String(150), nullable=False)
+    description = db.Column(db.Text, nullable=False)    

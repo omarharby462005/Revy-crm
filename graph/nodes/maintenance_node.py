@@ -19,6 +19,7 @@ def maintenance_node(state: AgentState) -> dict:
     """Collect and save an existing customer’s maintenance details."""
     user_message = state.get("user_message") or ""
     summary = state.get("summary") or ""
+    last_bot_message = state.get("last_bot_message") or ""
 
     try:
         client_service = ClientService(
@@ -33,7 +34,7 @@ def maintenance_node(state: AgentState) -> dict:
 {summary or "None"}
 
 Last Bot Message:
-{state.get("last_bot_message") or "None"}
+{last_bot_message}
 
 Recent Exchanges:
 {recent_history or "None"}
@@ -42,7 +43,7 @@ Recent Exchanges:
 
         messages = [
             SystemMessage(content=MAINTENANCE_SYSTEM_PROMPT),
-            HumanMessage(content=context),
+            HumanMessage(content=f"{context}\n\nCURRENT USER MESSAGE:\n{user_message}"),
         ]
         structured_llm = get_gemini().with_structured_output(
             MaintenanceResponse,
@@ -62,8 +63,8 @@ Recent Exchanges:
 
             reply = detect_language_fallback(
                 user_message,
-                arabic="تم تسجيل بيانات طلب الصيانة.",
-                default="Your maintenance request details have been recorded.",
+                arabic="تم تسجيل بيانات طلب .",
+                default="تم تسجيل بيانات طلب ",
             )
             summary = f"{parsed.summary}\nMaintenance details recorded.".strip()
         else:
@@ -74,7 +75,7 @@ Recent Exchanges:
         reply = detect_language_fallback(
             user_message,
             arabic="حصلت مشكلة مؤقتة وإحنا بنرد على رسالتك. ممكن تحاول تاني؟",
-            default="A temporary issue occurred while processing your message. Please try again.",
+            default="حصلت مشكلة مؤقتة وإحنا بنرد على رسالتك. ممكن تحاول تاني؟",
         )
 
     return {
